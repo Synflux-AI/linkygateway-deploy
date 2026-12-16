@@ -21,7 +21,7 @@ require_empty ''
 stage=$(mktemp -d .bootstrap.XXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 files=(VERSION .env.example README.md stack.yml memory.xml redis.conf Caddyfile.edge nginx.example.conf
-       common.sh install.sh upgrade.sh backup.sh doctor.sh export-offline.sh load-offline.sh)
+       bootstrap.sh common.sh install.sh upgrade.sh backup.sh doctor.sh export-offline.sh load-offline.sh)
 for file in "${files[@]}"; do
     curl -fsSL --retry 3 "$base/$file" -o "$stage/$file"
 done
