@@ -31,6 +31,9 @@ http://127.0.0.1:2015 {
 	handle @metrics {
 		respond 404
 	}
+	handle /mcp {
+		import proxy console:8090
+	}
 	handle /api/* {
 		import proxy console:8090
 	}
