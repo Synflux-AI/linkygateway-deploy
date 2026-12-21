@@ -22,11 +22,18 @@ x-clickhouse: &ch
   CLICKHOUSE_DATABASE: linkygateway
   CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?}
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   postgres:
     image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       POSTGRES_USER: linkygateway
       POSTGRES_DB: linkygateway
@@ -40,6 +47,7 @@ services:
     image: edoburu/pgbouncer:latest@sha256:bc8b7853f9f0b488bd2c5c68d9c83f0466f6e874b7a8e027298e9cffb4f44e3a
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
@@ -61,6 +69,7 @@ services:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       REDISCLI_AUTH: ${REDIS_PASSWORD:?}
     command: [redis-server, /redis.conf, --requirepass, "${REDIS_PASSWORD:?}"]
@@ -76,6 +85,7 @@ services:
     image: clickhouse/clickhouse-server:26.8-alpine@sha256:4407ee257afa2602534d75536d29765f79e03297ce428d119ad0bbd8a87bdcfc
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       CLICKHOUSE_DB: linkygateway
       CLICKHOUSE_USER: linkygateway
@@ -93,9 +103,10 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io/synflux-ai}/linkygateway:${IMAGE_TAG:?}
     networks: [internal]
     deploy: *rolling
+    logging: *logging
     environment:
       GATEWAY_SHUTDOWN_TIMEOUT: 600s
-      GATEWAY_DATABASE_URL: &db postgresql://linkygateway:${POSTGRES_PASSWORD:?}@pgbouncer:5432/linkygateway
+      GOMEMLIMIT: "${GATEWAY_GOMEMLIMIT:-2GiB}"
       GATEWAY_REDIS_URL: &redis redis://:${REDIS_PASSWORD:?}@redis:6379
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
       TRUSTED_PROXIES: &trusted ${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
@@ -109,9 +120,10 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io/synflux-ai}/linkygateway-worker:${IMAGE_TAG:?}
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       <<: *ch
-      WORKER_DATABASE_URL: *db
+      WORKER_DATABASE_URL: &db postgresql://linkygateway:${POSTGRES_PASSWORD:?}@pgbouncer:5432/linkygateway
       WORKER_REDIS_URL: *redis
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
       LINKYGATEWAY_DATA_DIR: /var/lib/linkygateway
@@ -125,6 +137,7 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io/synflux-ai}/linkygateway-console:${IMAGE_TAG:?}
     networks: [internal]
     deploy: *rolling
+    logging: *logging
     environment:
       <<: *ch
       CONSOLE_DATABASE_URL: *db
@@ -146,6 +159,7 @@ services:
     image: ${IMAGE_REGISTRY:-ghcr.io/synflux-ai}/linkygateway-web:${IMAGE_TAG:?}
     networks: [internal]
     deploy: *rolling
+    logging: *logging
     healthcheck:
       <<: *health
       test: [CMD, wget, -qO-, http://127.0.0.1:8080/healthz]
@@ -154,6 +168,7 @@ services:
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     networks: [internal]
     deploy: *single
+    logging: *logging
     environment:
       SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
     ports:
