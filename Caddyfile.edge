@@ -37,7 +37,7 @@ http://127.0.0.1:2015 {
 	handle /api/* {
 		import proxy console:8090
 	}
-	@gateway path /v1/* /anthropic/* /gemini/* /healthz /readyz
+	@gateway path /v1/* /v1beta/* /anthropic/* /gemini/* /healthz /readyz
 	handle @gateway {
 		import proxy gateway:8088
 	}
