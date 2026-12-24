@@ -21,7 +21,7 @@ load_env() {
     while IFS= read -r line || [[ -n $line ]]; do
         [[ -z $line || $line == '#'* ]] && continue
         [[ $line =~ ^[A-Z][A-Z0-9_]*= ]] || fail '.env 格式应为 KEY=value'
-        grep -q "^${line%%=*}=" .env.example || fail "未知变量 ${line%%=*}"
+        grep -qE "^(# )?${line%%=*}=" .env.example || fail "未知变量 ${line%%=*}"
         export "${line?}"
     done < .env
     : "${STACK_NAME:=linkygateway}" "${IMAGE_REGISTRY:=ghcr.io/synflux-ai}"

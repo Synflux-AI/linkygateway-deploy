@@ -111,6 +111,7 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
       GATEWAY_CONTENT_BUFFER_MB: "${GATEWAY_CONTENT_BUFFER_MB:-64}"
       GATEWAY_CONTENT_STREAM_MB: "${GATEWAY_CONTENT_STREAM_MB:-256}"
+      CONSOLE_ALLOW_PRIVATE_UPSTREAMS: "${CONSOLE_ALLOW_PRIVATE_UPSTREAMS:-false}"
       TRUSTED_PROXIES: &trusted ${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     stop_grace_period: 630s
     volumes: [gateway_wal:/data/gateway/wal]
@@ -129,6 +130,7 @@ services:
       WORKER_REDIS_URL: *redis
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
       LINKYGATEWAY_DATA_DIR: /var/lib/linkygateway
+      CONSOLE_ALLOW_PRIVATE_UPSTREAMS: "${CONSOLE_ALLOW_PRIVATE_UPSTREAMS:-false}"
       LITELLM_PRICES_URL: "${LITELLM_PRICES_URL:-}"
     volumes: [worker_data:/var/lib/linkygateway]
     healthcheck:

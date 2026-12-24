@@ -105,7 +105,7 @@ cd /opt/linkygateway && ./backup.sh && ./upgrade.sh && ./doctor.sh
 
 在线无参升级读取公开交付仓 `main/VERSION`，按对应 tag 下载并校验配套文件。同版本且应用健康时直接退出。请将自定义内容放在托管文件之外，脚本保留 `.env`、备份和自定义文件，只在验活后更新 `IMAGE_TAG`。
 
-指定版本或回滚用 `./upgrade.sh v0.1.77`，先确认数据库迁移向后兼容。回滚至旧脚本后，再次升级需先换回新版交付文件。已备好配套文件时用 `./upgrade.sh --no-sync v0.1.78`。自定义测试标签也使用本地文件。请勿使用 `latest`。
+指定版本或回滚用 `./upgrade.sh v0.1.77`，先确认数据库迁移向后兼容，回滚到 v0.1.88 或更早另见[下文](#回滚到-v0188-或更早)。回滚至旧脚本后，再次升级需先换回新版交付文件。已备好配套文件时用 `./upgrade.sh --no-sync v0.1.78`。自定义测试标签也使用本地文件。请勿使用 `latest`。
 
 离线升级先备份，在新包目录运行 `./load-offline.sh`，保留 `.offline`，复制原 `.env` 并确认镜像仓库一致，再执行 `./upgrade.sh && ./doctor.sh`。脚本使用本地 `VERSION` 和已导入的镜像，也可显式指定已导入的版本。
 
@@ -118,6 +118,27 @@ cd /opt/linkygateway && ./backup.sh && ./upgrade.sh && ./doctor.sh
 诊断会检查九个副本、四个应用探针、字典回源、请求记录、Redis 待确认量及磁盘。若待确认量持续上升，检查 worker 和 ClickHouse。更换主机时连同 .env 迁移数据卷，避免清空或重建密钥。
 
 异常断电后若残留 `.deploy.lock`，先确认安装和升级进程均已退出，再核对锁内暂存的 env、原 .env 与运行版本，保存密钥后清理锁目录。
+
+### 回滚到 v0.1.88 或更早
+
+这些版本不认识请求内容留存，也不会给额度计数去重。先按顺序做完下面几步，再运行 `./upgrade.sh v0.1.88`。演练用时约 33 秒，期间请求没有失败。
+
+1. 在「系统设置 › 内容留存」停用留存，没开过的跳过。不停用的话，再升回来会立刻恢复保存。
+2. 确认 Redis 正常运行 10 秒以上，再执行以下命令。两个数都是 0 才继续，分别是等待入库的正文和网关待回放的日志。日志没回放完就回滚，会让额度计数多算，请求日志和金额不受影响。
+
+   ~~~bash
+   bash -c 'source ./common.sh; load_env
+   docker exec "$(container redis)" redis-cli XLEN content:stream
+   docker exec "$(container gateway)" sh -c "cat /data/gateway/wal/*.wal 2>/dev/null | wc -l"'
+   ~~~
+
+3. 删掉 `.env` 里旧版没有的变量，否则旧脚本会报「未知变量」并退出，服务保持原样。改过的值请先记下，升回来时补上。
+
+   ~~~bash
+   sed -i -E '/^(CLICKHOUSE_CONTENT_RETENTION_DAYS|GATEWAY_CONTENT_BUFFER_MB|GATEWAY_CONTENT_STREAM_MB|GATEWAY_GOMEMLIMIT|CONSOLE_GOMEMLIMIT)=/d' .env
+   ~~~
+
+已保存的正文在旧版中看不到，仍会按保留期删除。再升回来后留存保持关闭，没到期的正文照常可按权限查看。
 
 ### 给 AI Agent 的升级 Prompt
 
