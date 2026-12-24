@@ -109,6 +109,8 @@ services:
       GOMEMLIMIT: "${GATEWAY_GOMEMLIMIT:-2GiB}"
       GATEWAY_REDIS_URL: &redis redis://:${REDIS_PASSWORD:?}@redis:6379
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+      GATEWAY_CONTENT_BUFFER_MB: "${GATEWAY_CONTENT_BUFFER_MB:-64}"
+      GATEWAY_CONTENT_STREAM_MB: "${GATEWAY_CONTENT_STREAM_MB:-256}"
       TRUSTED_PROXIES: &trusted ${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     stop_grace_period: 630s
     volumes: [gateway_wal:/data/gateway/wal]
@@ -140,6 +142,7 @@ services:
     logging: *logging
     environment:
       <<: *ch
+      GOMEMLIMIT: "${CONSOLE_GOMEMLIMIT:-1600MiB}"
       CONSOLE_DATABASE_URL: *db
       CONSOLE_REDIS_URL: *redis
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}

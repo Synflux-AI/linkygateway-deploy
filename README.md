@@ -49,7 +49,7 @@ chmod 600 .env
 - `CH_MEMORY_BYTES` 为空或 `auto` 时，主机内存不超过 10 GiB 或探测失败使用 3 GiB，否则使用 8 GiB。`CONSOLE_ALLOW_PRIVATE_UPSTREAMS` 默认 `false`，需要连接内网推理服务时设为 `true`。
 - 纯 HTTP 保留 `SITE_ADDRESS=:80`，宿主端口由 `HTTP_PORT` 指定。自动 HTTPS 填域名，确保域名解析、证书签发及 80、443 可达。封闭网络可由企业 LB 终止 TLS。
 - 已有 Nginx 可参考 `nginx.example.conf`，设置 `HTTP_PORT=18080`、`HTTPS_PORT=18443`，限制仅代理访问。若需透传客户端 IP，在 Caddy 全局 servers 中将 trusted_proxies 限定为实际 LB 地址，核对日志。应用的 `TRUSTED_PROXIES` 应覆盖入口所在 overlay 网段。
-- `CLICKHOUSE_LOG_RETENTION_DAYS` 默认 90，0 表示取消 TTL。缩短期限会清除过期记录。完全隔离时，将 `LITELLM_PRICES_URL` 指向可达的兼容价格 JSON 镜像，空值使用公共源。
+- `CLICKHOUSE_LOG_RETENTION_DAYS` 默认 90，0 表示取消 TTL。缩短期限会清除过期记录。`CLICKHOUSE_CONTENT_RETENTION_DAYS` 是请求正文的保留天数，默认 30，规则相同。开启请求内容留存前，预留约 1.3 GB 内存（网关与 worker 各约 500 MB，Redis 约 320 MB），并给 console 留 2 GB；Go 软内存上限用 `CONSOLE_GOMEMLIMIT` 调整，默认 `1600MiB`。`GATEWAY_CONTENT_BUFFER_MB`（默认 64）与 `GATEWAY_CONTENT_STREAM_MB`（默认 256）是网关缓冲与 Redis 中待落库正文的上限，后者不宜超过 Redis `maxmemory`（1 GB）的三分之一。完全隔离时，将 `LITELLM_PRICES_URL` 指向可达的兼容价格 JSON 镜像，空值使用公共源。
 
 ### 第 4～10 分钟：启动与首登
 

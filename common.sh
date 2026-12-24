@@ -175,6 +175,6 @@ migrate() {
     docker run --rm --pull never --network "${STACK_NAME}_internal" \
         -e DATABASE_URL -e CLICKHOUSE_DICT_PG_URL -e CLICKHOUSE_ADDR=clickhouse:9000 \
         -e CLICKHOUSE_DATABASE=linkygateway -e CLICKHOUSE_USER=linkygateway \
-        -e CLICKHOUSE_PASSWORD -e CLICKHOUSE_LOG_RETENTION_DAYS \
+        -e CLICKHOUSE_PASSWORD -e CLICKHOUSE_LOG_RETENTION_DAYS -e CLICKHOUSE_CONTENT_RETENTION_DAYS \
         --entrypoint migrate "$(target_id go-worker)"
 }
