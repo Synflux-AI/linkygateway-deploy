@@ -1,5 +1,8 @@
 version: "3.8"
 
+# 加密备份与恢复使用的 GNU tar 工具镜像，仅在维护时运行。
+x-archive: debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+
 x-single: &single
   replicas: 1
   placement: { max_replicas_per_node: 1 }

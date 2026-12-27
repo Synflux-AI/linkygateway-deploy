@@ -6,9 +6,8 @@ manager
 docker stack services "$STACK_NAME" --format '{{.Name}} {{.Replicas}} {{.Image}}'
 result=0
 for service in "${services[@]}"; do
-    id=$(container "$service")
-    if ! docker inspect -f '{{.Name}} {{.State.Health.Status}}' "$id" | grep ' healthy$'; then
-        echo "$service 副本异常" >&2
+    if ! service_healthy "$service"; then
+        echo "$service 版本、副本、更新或健康状态异常" >&2
         result=1
     fi
 done

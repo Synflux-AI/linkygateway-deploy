@@ -8,8 +8,19 @@ if [[ $limit != unlimited && $limit -lt 65535 ]]; then
 fi
 [[ $limit == unlimited || $limit -ge 65535 ]] || fail '请先提高 nofile 至至少 65535'
 lock_deploy
-[[ -e .env ]] || cp .env.example .env
-load_env
+require_import
+config=.env
+if [[ ! -e .env && ! -L .env ]]; then
+    config=.deploy.lock/env
+    if [[ -f .offline && -f release ]]; then
+        awk -v registry="$(sed -n '2p' release)" '/^IMAGE_REGISTRY=/ {$0="IMAGE_REGISTRY=" registry} {print}' \
+            .env.example > "$config"
+    else
+        cp .env.example "$config"
+    fi
+fi
+load_env "$config"
+prepare_images
 state=$(docker info -f '{{.Swarm.LocalNodeState}}')
 if [[ $state == inactive ]]; then
     docker swarm init >/dev/null
@@ -19,6 +30,7 @@ if docker service inspect "${STACK_NAME}_console" >/dev/null 2>&1; then
     fail '已有 console，请使用 upgrade.sh；重签链接见手册'
 fi
 
+if [[ $config != .env ]]; then mv "$config" .env; fi
 tmp=.deploy.lock/env
 existing=$(docker volume ls -q --filter "label=com.docker.stack.namespace=$STACK_NAME")
 for key in POSTGRES_PASSWORD CLICKHOUSE_PASSWORD REDIS_PASSWORD ENCRYPTION_KEY CONSOLE_JWT_SECRET; do
@@ -34,7 +46,6 @@ grep -Ev '^(POSTGRES_PASSWORD|CLICKHOUSE_PASSWORD|REDIS_PASSWORD|ENCRYPTION_KEY|
 mv "$tmp" .env
 load_env
 docker stack config -c stack.yml >/dev/null
-prepare_images
 deploy infra
 wait_all "${infra[@]}"
 migrate
