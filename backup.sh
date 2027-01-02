@@ -42,6 +42,9 @@ recipient=$(<backup.agepub)
 [[ $recipient =~ ^age1[a-z0-9]+$ ]] || fail 'backup.agepub 应仅含一个 age 公钥'
 "$age_bin" -r "$recipient" </dev/null >/dev/null 2>&1 || fail 'age 公钥无效'
 load_env
+if [[ -n ${BACKUP_KEEP_COUNT:-} && ! $BACKUP_KEEP_COUNT =~ ^[0-9]+$ ]]; then
+    fail 'BACKUP_KEEP_COUNT 须为空或非负整数'
+fi
 for field in POSTGRES_PASSWORD REDIS_PASSWORD CLICKHOUSE_PASSWORD ENCRYPTION_KEY CONSOLE_JWT_SECRET; do
     grep -q "^$field=." .env || fail "请将 $field 保存在 .env"
     export -n "${field?}"
@@ -88,6 +91,23 @@ for service in "${services[@]}"; do
     fi
 done
 
+# 停机前预检备份目标分区剩余空间：估算 6 个卷实际占用并留 20% + 100 MiB 安全余量，不足则直接中止。
+snapshot_mounts ',readonly'
+volume_kib=$(docker run "${mounts[@]}" "$(target_id archive)" sh -ec '
+    sum=0
+    for dir in "$@"; do
+        kb=$(du -sk "$dir" 2>/dev/null | cut -f1 || true)
+        sum=$((sum + ${kb:-0}))
+    done
+    echo "$sum"
+' sh "${snapshot_volumes[@]}") || fail '无法估算待备份卷占用空间，未进入维护窗口'
+avail_kib=$(df -Pk backups | awk 'NR==2 {print $4}') || fail '无法读取备份目录可用空间，未进入维护窗口'
+[[ $volume_kib =~ ^[0-9]+$ && $avail_kib =~ ^[0-9]+$ ]] || fail '磁盘空间预检输出异常，未进入维护窗口'
+required_kib=$(( volume_kib + volume_kib / 5 + 102400 ))
+if (( avail_kib < required_kib )); then
+    fail "备份目标分区可用空间不足（可用 ${avail_kib} KiB，预估至少需要 ${required_kib} KiB），已中止且未进入维护窗口"
+fi
+
 echo '进入维护窗口，等待现有请求结束。' >&2
 echo "$STACK_NAME" > .deploy.lock/paused
 quiesce
@@ -119,4 +139,24 @@ resume_services || fail '恢复服务失败，请检查 Docker 和服务状态'
 rm .deploy.lock/paused
 digest=$(sha256sum < "$tmp")
 ln "$tmp" "$archive"
+verified=$(sha256sum < "$archive")
+[[ -s $archive && $verified == "$digest" ]] || fail '备份归档校验失败，保留全部旧备份'
 printf '%s  %s\n' "${digest%% *}" "$archive"
+
+# 仅在新备份落盘且 SHA-256 校验通过后，按 BACKUP_KEEP_COUNT 清理最旧的同格式归档。
+if [[ -n ${BACKUP_KEEP_COUNT:-} ]] && (( BACKUP_KEEP_COUNT > 0 )); then
+    old_archives=()
+    while IFS= read -r path; do
+        [[ -n $path ]] && old_archives+=("$path")
+    done < <(LC_ALL=C compgen -G "backups/${STACK_NAME}-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z-*.tar.gz.age" | LC_ALL=C sort || true)
+    total=${#old_archives[@]}
+    if (( total > BACKUP_KEEP_COUNT )); then
+        remove_count=$(( total - BACKUP_KEEP_COUNT ))
+        for (( i = 0; i < remove_count; i++ )); do
+            candidate=${old_archives[i]}
+            [[ $candidate == "$archive" ]] && continue
+            rm -f -- "$candidate"
+            echo "已清理超出保留份数（${BACKUP_KEEP_COUNT}）的旧备份：$candidate" >&2
+        done
+    fi
+fi

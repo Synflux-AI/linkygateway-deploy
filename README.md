@@ -26,12 +26,24 @@ curl -fsSL https://raw.githubusercontent.com/Synflux-AI/linkygateway-deploy/main
 
 适用于单机 Linux、Docker Engine（含 Swarm）、Bash、OpenSSL。以下时间按镜像已就绪估算。所有脚本在管理节点运行，使用同一目录，串行执行。主机需能解析容器服务名以外的上游域名，并按需放行模型服务出口。
 
-| 规格 | 日请求量规划参考 | SSD 起步 | CH_MEMORY_BYTES | 日志留存 |
+| 规格 | 日请求量规划参考 | SSD 起步 | CH_MEMORY_BYTES（auto） | 日志留存 |
 | --- | --- | --- | --- | --- |
-| 4C8G | 2.5 万～10 万 | 150 GB | 3221225472 | 90 天 |
-| 8C16G | 约 50 万 | 300～500 GB | 8589934592 | 90～180 天 |
+| 2C4G（仅试用，不开正文留存） | 少量试用 | 80 GB | 1610612736（1.5 GiB） | 30 天 |
+| 4C8G（正式支持起步） | 2.5 万～10 万 | 150 GB | 3221225472（3 GiB） | 90 天 |
+| 8C16G | 约 50 万 | 300～500 GB | 6442450944（6 GiB） | 90～180 天 |
+| ≥24 GiB 内存 | 50 万以上 | 按实测规划 | 8589934592（8 GiB 上限） | 90～180 天 |
 
-按请求元数据约 1 KB／条估算，另留合并、WAL、镜像、备份空间，磁盘使用率到 70% 时复查增长。Redis 上限 1 GB，采用 noeviction。吞吐取决于并发、上下文和上游耗时，请在投产前压测。
+正式支持 4C8G 起；2C4G 仅适合试用且不开请求内容留存。按请求元数据约 1 KB／条估算，另留合并、WAL、镜像、备份空间，磁盘使用率到 70% 时复查增长（`./doctor.sh` 超过 80% 会告警并返回非零）。Redis 上限 1 GB，采用 noeviction。吞吐取决于并发、上下文和上游耗时，请在投产前压测。
+
+#### 开启请求内容留存容量规划
+
+| 流量与内容形态 | 单条压缩后参考体积 | 留存天数 | 预估净体积（含块与正文） | 建议 SSD 起步 |
+| --- | --- | --- | --- | --- |
+| 日 10 万 · 纯文本为主 | 约 10 KiB／条 | 31 天 | 约 25～35 GiB | 150 GB |
+| 日 10 万 · 含图片样本 | 约 58 KiB／条 | 31 天 | 约 145～170 GiB | 400～500 GB |
+| 日 10 万 · 含图片样本 | 约 58 KiB／条 | 7 天 | 约 35～40 GiB | 150～200 GB |
+
+按实际情况通过 `CLICKHOUSE_CONTENT_RETENTION_DAYS` 缩短留存天数，或在管理端「系统设置 › 内容留存」调低内嵌图片留存阈值以控制体积；另留至少 1 份冷备及合并临时空间。
 
 ### 第 0～2 分钟：准备主机
 
@@ -50,7 +62,8 @@ chmod 600 .env
 
 - `IMAGE_TAG` 留空读取 `VERSION`，也可填交付标签（含 v 前缀），四个业务镜像须同版本。使用只读拉取账号登录镜像仓库，镜像已导入时可跳过。自有仓库修改 `IMAGE_REGISTRY`，保留镜像名。
 - `CONSOLE_BOOTSTRAP_ADMIN_EMAIL` 与 `CONSOLE_FRONTEND_URL` 均可留空。预填邮箱会创建待激活超管并打印一次性链接。控制台地址可在系统设置中修改，清空后回落到环境变量。
-- `CH_MEMORY_BYTES` 为空或 `auto` 时，主机内存不超过 10 GiB 或探测失败使用 3 GiB，否则使用 8 GiB。`CONSOLE_ALLOW_PRIVATE_UPSTREAMS` 默认 `false`，需要连接内网推理服务时设为 `true`。
+- `CH_MEMORY_BYTES` 为空或 `auto` 时，按宿主机物理内存的 3/8 计算，下限 1 GiB、上限 8 GiB（4G→1.5G、8G→3G、16G→6G、≥24G→8G；探测失败回落 3 GiB）。`WORKER_GOMEMLIMIT` 是 worker 的 Go 软内存上限，默认 `768MiB`。`CONSOLE_ALLOW_PRIVATE_UPSTREAMS` 默认 `false`，需要连接内网推理服务时设为 `true`。
+- `BACKUP_KEEP_COUNT` 默认留空（不删旧备份）。设为正整数后，`./backup.sh` 仅在新归档落盘且 SHA-256 校验通过后再清理超出份数的最旧归档；同时停机前会预检备份目标分区剩余空间，不足时直接中止且不进入维护窗口。
 - 纯 HTTP 保留 `SITE_ADDRESS=:80`，宿主端口由 `HTTP_PORT` 指定。自动 HTTPS 填域名，确保域名解析、证书签发及 80、443 可达。封闭网络可由企业 LB 终止 TLS。
 - 已有 Nginx 可参考 `nginx.example.conf`，设置 `HTTP_PORT=18080`、`HTTPS_PORT=18443`，限制仅代理访问。若需透传客户端 IP，在 `Caddyfile.edge` 的全局 `servers` 中将 `trusted_proxies` 限定为实际 LB 地址，核对日志。离线包请在导入成功后、安装前设置。应用的 `TRUSTED_PROXIES` 应覆盖入口所在 overlay 网段。
 - `CLICKHOUSE_LOG_RETENTION_DAYS` 默认 90，0 表示取消 TTL。缩短期限会清除过期记录。`CLICKHOUSE_CONTENT_RETENTION_DAYS` 是请求正文的保留天数，默认 30，规则相同。开启请求内容留存前，预留约 1.3 GB 内存（网关与 worker 各约 500 MB，Redis 约 320 MB），并给 console 留 2 GB；Go 软内存上限用 `CONSOLE_GOMEMLIMIT` 调整，默认 `1600MiB`。`GATEWAY_CONTENT_BUFFER_MB`（默认 64）与 `GATEWAY_CONTENT_STREAM_MB`（默认 256）是网关缓冲与 Redis 中待落库正文的上限，后者不宜超过 Redis `maxmemory`（1 GB）的三分之一。完全隔离时，将 `LITELLM_PRICES_URL` 指向可达的兼容价格 JSON 镜像，空值使用公共源。
@@ -247,7 +260,9 @@ age-keygen -y /media/keys/linkygateway.agekey > backup.agepub
 cd /opt/linkygateway && ./backup.sh && ./upgrade.sh && ./doctor.sh
 ~~~
 
-在线无参升级读取公开交付仓 `main/VERSION`，按对应 tag 下载并校验配套文件。同版本且九个服务的实际镜像、副本、更新和健康状态通过检查时直接退出。请将自定义内容放在托管文件之外，脚本保留 `.env`、备份和自定义文件，只在验活后更新 `IMAGE_TAG`。
+在线无参升级读取公开交付仓 `main/VERSION`，按对应 tag 下载并校验配套文件。同版本、九个服务健康且未检测到配置／环境变量／留存天数漂移时直接退出。修改 `.env`（如留存天数、内存上限）或基础设施配置后，可直接运行 `./upgrade.sh --reconfigure` 强制同版重配，或运行无参 `./upgrade.sh` 自动检测漂移并生效。请将自定义内容放在托管文件之外，脚本保留 `.env`、备份和自定义文件，只在验活后更新 `IMAGE_TAG`。
+
+涉及 `memory.xml` 或基础设施配置变更的升级（如日志表禁用、TTL 调整、健康检查优化）将触发一次短维护窗口；旧加密冷备仍需配合原版交付包与原 `memory.xml` 恢复。
 
 指定版本或回滚用 `./upgrade.sh v0.1.77`，先确认数据库迁移向后兼容，回滚到 v0.1.88 或更早另见[下文](#回滚到-v0188-或更早)。回滚至旧脚本后，再次升级需先换回新版交付文件。已备好配套文件时用 `./upgrade.sh --no-sync v0.1.78`。自定义测试标签也使用本地文件。请勿使用 `latest`。
 

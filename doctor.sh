@@ -37,10 +37,26 @@ for name in "${dicts[@]}"; do
         result=1
     fi
 done
-ch "SELECT 'request_logs', count(), maxOrNull(created_at) FROM request_logs FINAL" || result=1
+# 改用 system.parts 统计物理行数、分区与占盘，避免全史 request_logs FINAL 拖垮库。
+ch "SELECT table, uniqExact(partition) AS partitions, count() AS parts, sum(rows) AS total_rows, sum(bytes_on_disk) AS total_bytes_on_disk, formatReadableSize(sum(bytes_on_disk)) AS size FROM system.parts WHERE database = currentDatabase() AND active AND table IN ('request_logs', 'request_logs_metrics', 'request_contents', 'request_content_blocks') GROUP BY table ORDER BY table" || result=1
+ch "SELECT 'request_logs_recent_24h', count(), maxOrNull(created_at) FROM request_logs WHERE created_at >= now() - INTERVAL 1 DAY" || result=1
 echo 'Redis XPENDING log:stream（首行为待确认数）'
 docker exec "$(container redis)" redis-cli -e XPENDING log:stream log-worker || result=1
-docker exec "$(container postgres)" df -h /var/lib/postgresql/data || result=1
-docker exec "$(container clickhouse)" df -h /var/lib/clickhouse || result=1
-df -h .
+
+check_disk() {
+    local label=$1 path=$2 usage
+    shift 2
+    "$@" df -h "$path" || result=1
+    usage=$("$@" df -Pk "$path" | awk 'NR==2 {sub(/%$/, "", $5); print $5}') || { result=1; return 0; }
+    if [[ ! $usage =~ ^[0-9]+$ ]]; then
+        echo "无法解析 ${label} 磁盘使用率" >&2
+        result=1
+    elif (( usage > 80 )); then
+        echo "告警：${label} 磁盘使用率 ${usage}% 超过 80% 阈值" >&2
+        result=1
+    fi
+}
+check_disk "postgres 数据卷" /var/lib/postgresql/data docker exec "$(container postgres)"
+check_disk "clickhouse 数据卷" /var/lib/clickhouse docker exec "$(container clickhouse)"
+check_disk "部署目录" .
 exit "$result"

@@ -47,10 +47,7 @@ load_env() {
     if [[ ${CH_MEMORY_BYTES:-auto} == auto ]]; then
         local memory_kib
         memory_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)
-        CH_MEMORY_BYTES=3221225472
-        if [[ $memory_kib =~ ^[0-9]+$ ]] && (( memory_kib > 10 * 1024 * 1024 )); then
-            CH_MEMORY_BYTES=8589934592
-        fi
+        CH_MEMORY_BYTES=$(auto_ch_memory_bytes "$memory_kib")
         export CH_MEMORY_BYTES
     fi
     [[ ${IMAGE_TAG:-} =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || fail '请在 .env 填写有效 IMAGE_TAG'
@@ -61,6 +58,22 @@ load_env() {
     done
     [[ ${ENCRYPTION_KEY:-} =~ ^([a-fA-F0-9]{64})?$ ]] || fail 'ENCRYPTION_KEY 须为 64 位十六进制'
     [[ -z ${CONSOLE_JWT_SECRET:-} || ${#CONSOLE_JWT_SECRET} -ge 32 ]] || fail 'CONSOLE_JWT_SECRET 须至少 32 位'
+}
+
+# 按宿主机物理内存 3/8 计算 ClickHouse 内存上限，下限 1 GiB、上限 8 GiB；探测失败回落 3 GiB。
+auto_ch_memory_bytes() {
+    local memory_kib=${1:-} bytes
+    if [[ ! $memory_kib =~ ^[0-9]+$ ]] || (( memory_kib <= 0 )); then
+        echo 3221225472
+        return 0
+    fi
+    bytes=$(( memory_kib * 384 ))
+    if (( bytes < 1073741824 )); then
+        bytes=1073741824
+    elif (( bytes > 8589934592 )); then
+        bytes=8589934592
+    fi
+    echo "$bytes"
 }
 
 # 仅升级预检临时设为 yes，避免继承外部环境而放宽部署验收。
@@ -327,9 +340,187 @@ container() {
     docker ps -q --filter "label=com.docker.swarm.service.name=${STACK_NAME}_$1" --filter status=running
 }
 
+# 解析 docker stack config 渲染出的目标服务关键字段（环境、健康检查、资源上下限），与线上 Swarm spec 对齐。
+desired_service_spec() {
+    local service=$1 rendered=$2
+    awk -v target="  $service:" '
+        function unquote(s,    first, last) {
+            sub(/^[[:space:]]+/, "", s)
+            sub(/[[:space:]]+$/, "", s)
+            if (length(s) >= 2) {
+                first = substr(s, 1, 1); last = substr(s, length(s), 1)
+                if (first == "\"" && last == "\"") {
+                    s = substr(s, 2, length(s) - 2)
+                    gsub(/\\"/, "\"", s); gsub(/\\\\/, "\\", s)
+                } else if (first == "\x27" && last == "\x27") {
+                    s = substr(s, 2, length(s) - 2)
+                    gsub(/\x27\x27/, "\x27", s)
+                }
+            }
+            return s
+        }
+        function dur_ns(s,    total, rest, num, unit, mult) {
+            rest = unquote(s); total = 0
+            if (rest == "" || rest == "0") return "0"
+            while (match(rest, /^[0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h)/)) {
+                tok = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                match(tok, /^[0-9]+(\.[0-9]+)?/)
+                num = substr(tok, RSTART, RLENGTH) + 0
+                unit = substr(tok, RSTART + RLENGTH)
+                mult = 1
+                if (unit == "us" || unit == "µs") mult = 1000
+                else if (unit == "ms") mult = 1000000
+                else if (unit == "s") mult = 1000000000
+                else if (unit == "m") mult = 60000000000
+                else if (unit == "h") mult = 3600000000000
+                total += num * mult
+            }
+            return sprintf("%.0f", total)
+        }
+        function mem_bytes(s,    raw, num, unit, mult) {
+            raw = unquote(s)
+            if (raw == "" || raw == "0") return "0"
+            if (match(raw, /^[0-9]+(\.[0-9]+)?/)) {
+                num = substr(raw, RSTART, RLENGTH) + 0
+                unit = tolower(substr(raw, RSTART + RLENGTH))
+                mult = 1
+                if (unit == "k" || unit == "kb" || unit == "ki" || unit == "kib") mult = 1024
+                else if (unit == "m" || unit == "mb" || unit == "mi" || unit == "mib") mult = 1048576
+                else if (unit == "g" || unit == "gb" || unit == "gi" || unit == "gib") mult = 1073741824
+                return sprintf("%.0f", num * mult)
+            }
+            return "0"
+        }
+        function cpu_nano(s,    raw) {
+            raw = unquote(s)
+            if (raw == "" || raw == "0") return "0"
+            return sprintf("%.0f", (raw + 0) * 1000000000)
+        }
+        BEGIN {
+            in_svc = 0; section = ""; hc_sub = ""; res_sub = ""
+            hc_int = "0"; hc_to = "0"; hc_ret = "0"; hc_sp = "0"
+            lim_cpu = "0"; lim_mem = "0"; res_cpu = "0"; res_mem = "0"
+            n_env = 0; n_test = 0
+        }
+        $0 == target { in_svc = 1; next }
+        in_svc && /^  [^ ]/ { in_svc = 0 }
+        in_svc && /^[^ ]/ { in_svc = 0 }
+        !in_svc { next }
+        /^    [a-z_]+:/ {
+            section = $1; sub(/:$/, "", section)
+            hc_sub = ""; res_sub = ""
+            next
+        }
+        section == "environment" && /^      [A-Za-z_][A-Za-z0-9_]*:/ {
+            pos = index($0, ":")
+            k = substr($0, 7, pos - 7)
+            v = unquote(substr($0, pos + 1))
+            envs[++n_env] = "env " k "=" v
+        }
+        section == "healthcheck" {
+            if ($0 ~ /^      test:/) { hc_sub = "test"; next }
+            if ($0 ~ /^      interval:/) { hc_int = dur_ns(substr($0, index($0, ":") + 1)); hc_sub = ""; next }
+            if ($0 ~ /^      timeout:/) { hc_to = dur_ns(substr($0, index($0, ":") + 1)); hc_sub = ""; next }
+            if ($0 ~ /^      retries:/) { hc_ret = unquote(substr($0, index($0, ":") + 1)); hc_sub = ""; next }
+            if ($0 ~ /^      start_period:/) { hc_sp = dur_ns(substr($0, index($0, ":") + 1)); hc_sub = ""; next }
+            if (hc_sub == "test" && $0 ~ /^      (  )?- /) {
+                item = $0; sub(/^ +- /, "", item)
+                tests[++n_test] = "test " unquote(item)
+            }
+        }
+        section == "deploy" {
+            if ($0 ~ /^        limits:/) { res_sub = "limits"; next }
+            if ($0 ~ /^        reservations:/) { res_sub = "reservations"; next }
+            if ($0 ~ /^      [a-z_]+:/ && $0 !~ /^      resources:/) { res_sub = ""; next }
+            if (res_sub == "limits" && $0 ~ /^          cpus:/) { lim_cpu = cpu_nano(substr($0, index($0, ":") + 1)) }
+            if (res_sub == "limits" && $0 ~ /^          memory:/) { lim_mem = mem_bytes(substr($0, index($0, ":") + 1)) }
+            if (res_sub == "reservations" && $0 ~ /^          cpus:/) { res_cpu = cpu_nano(substr($0, index($0, ":") + 1)) }
+            if (res_sub == "reservations" && $0 ~ /^          memory:/) { res_mem = mem_bytes(substr($0, index($0, ":") + 1)) }
+        }
+        END {
+            for (i = 1; i <= n_env; i++) print envs[i]
+            for (i = 1; i <= n_test; i++) print tests[i]
+            print "hc_interval " hc_int
+            print "hc_timeout " hc_to
+            print "hc_retries " hc_ret
+            print "hc_start_period " hc_sp
+            print "res_limits_cpu " lim_cpu
+            print "res_limits_mem " lim_mem
+            print "res_reserve_cpu " res_cpu
+            print "res_reserve_mem " res_mem
+        }
+    ' <<< "$rendered" | awk 'NF' | LC_ALL=C sort
+}
+
+live_service_spec() {
+    local service=$1
+    docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println "env" .}}{{end}}{{with .Spec.TaskTemplate.ContainerSpec.Healthcheck}}{{range .Test}}{{println "test" .}}{{end}}{{printf "hc_interval %d\nhc_timeout %d\nhc_retries %d\nhc_start_period %d\n" .Interval .Timeout .Retries .StartPeriod}}{{else}}hc_interval 0
+hc_timeout 0
+hc_retries 0
+hc_start_period 0
+{{end}}{{with .Spec.TaskTemplate.Resources}}{{with .Limits}}{{printf "res_limits_cpu %d\nres_limits_mem %d\n" .NanoCPUs .MemoryBytes}}{{else}}res_limits_cpu 0
+res_limits_mem 0
+{{end}}{{with .Reservations}}{{printf "res_reserve_cpu %d\nres_reserve_mem %d" .NanoCPUs .MemoryBytes}}{{else}}res_reserve_cpu 0
+res_reserve_mem 0{{end}}{{else}}res_limits_cpu 0
+res_limits_mem 0
+res_reserve_cpu 0
+res_reserve_mem 0{{end}}' "${STACK_NAME}_$service" | awk 'NF' | LC_ALL=C sort
+}
+
+service_spec_drifted() {
+    local service=$1 rendered=$2 desired live
+    desired=$(desired_service_spec "$service" "$rendered") || return 0
+    live=$(live_service_spec "$service") || return 0
+    [[ $desired != "$live" ]]
+}
+
+# 核对 ClickHouse 中 request_logs / request_contents 实际 TTL 是否与当前 .env 一致。
+# 查询失败按有漂移处理，避免配置变更被静默跳过。
+retention_drifted() {
+    local ch_id engines log_days content_days log_line content_line
+    ch_id=$(container clickhouse) || return 0
+    [[ -n $ch_id ]] || return 0
+    engines=$(docker exec "$ch_id" clickhouse-client --user linkygateway --database linkygateway \
+        --query "SELECT name, engine_full FROM system.tables WHERE database = currentDatabase() AND name IN ('request_logs', 'request_contents')") || return 0
+    log_days=${CLICKHOUSE_LOG_RETENTION_DAYS:-90}
+    content_days=${CLICKHOUSE_CONTENT_RETENTION_DAYS:-30}
+    [[ $log_days =~ ^[0-9]+$ && $content_days =~ ^[0-9]+$ ]] || return 0
+    log_line=$(awk -F'\t' '$1 == "request_logs" {print $2}' <<< "$engines")
+    content_line=$(awk -F'\t' '$1 == "request_contents" {print $2}' <<< "$engines")
+    if [[ $log_days == 0 ]]; then
+        [[ $log_line != *"TTL "* ]] || return 0
+    else
+        [[ $log_line == *"TTL toDateTime(created_at) + toIntervalDay($log_days)"* ]] || return 0
+    fi
+    if [[ -n $content_line ]]; then
+        if [[ $content_days == 0 ]]; then
+            [[ $content_line != *"TTL "* ]] || return 0
+        else
+            [[ $content_line == *"TTL day + toIntervalDay($((content_days + 1)))"* ]] || return 0
+        fi
+    fi
+    return 1
+}
+
+config_drifted() {
+    local rendered configs service
+    configs=$(docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Configs}}{{println .ConfigName}}{{end}}' \
+        "${STACK_NAME}_redis" "${STACK_NAME}_clickhouse" "${STACK_NAME}_edge") || return 0
+    grep -Fxq "${STACK_NAME}_redis_conf_$(cksum < redis.conf | awk '{print $1}')" <<< "$configs" || return 0
+    grep -Fxq "${STACK_NAME}_ch_conf_$(cksum < memory.xml | awk '{print $1}')" <<< "$configs" || return 0
+    grep -Fxq "${STACK_NAME}_edge_conf_$(cksum < Caddyfile.edge | awk '{print $1}')" <<< "$configs" || return 0
+    rendered=$(docker stack config -c stack.yml) || return 0
+    for service in "${services[@]}"; do
+        if service_spec_drifted "$service" "$rendered"; then return 0; fi
+    done
+    if retention_drifted; then return 0; fi
+    return 1
+}
+
 # 普通升级只提交应用，避免 Swarm 因任务模板或日志选项变化重建存储服务。
 infra_changes() {
-    local service image configs memory
+    local service image configs memory rendered
     for service in "${infra[@]}"; do
         image=$(docker inspect -f '{{.Image}}' "$(container "$service")") || return 1
         if [[ $image != "$(target_id "$service")" ]]; then echo "$service"; fi
@@ -341,6 +532,10 @@ infra_changes() {
     memory=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(container clickhouse)" |
         awk -F= '$1 == "CH_MEMORY_BYTES" {print $2}') || return 1
     if [[ $memory != "$CH_MEMORY_BYTES" ]]; then echo clickhouse; fi
+    rendered=$(docker stack config -c stack.yml) || return 1
+    for service in "${infra[@]}"; do
+        if service_spec_drifted "$service" "$rendered"; then echo "$service"; fi
+    done
 }
 
 service_status() {

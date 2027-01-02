@@ -100,7 +100,8 @@ services:
     volumes: [ch_data:/var/lib/clickhouse]
     healthcheck:
       <<: *health
-      test: [CMD, clickhouse-client, --user, linkygateway, --database, linkygateway, --query, SELECT 1]
+      interval: 15s
+      test: [CMD-SHELL, 'wget -qO- "http://$$HOSTNAME:8123/ping" | grep -qx "Ok."']
 
   gateway:
     image: ${IMAGE_REGISTRY:-ghcr.io/synflux-ai}/linkygateway:${IMAGE_TAG:?}
@@ -129,6 +130,7 @@ services:
     logging: *logging
     environment:
       <<: *ch
+      GOMEMLIMIT: "${WORKER_GOMEMLIMIT:-768MiB}"
       WORKER_DATABASE_URL: &db postgresql://linkygateway:${POSTGRES_PASSWORD:?}@pgbouncer:5432/linkygateway
       WORKER_REDIS_URL: *redis
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}

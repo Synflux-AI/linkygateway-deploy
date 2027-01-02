@@ -7,6 +7,7 @@ files=(VERSION .env.example README.md stack.yml memory.xml redis.conf Caddyfile.
 stable='^v[0-9]+[.][0-9]+[.][0-9]+$'
 base=${DEPLOY_REPO_RAW_BASE:-https://raw.githubusercontent.com/Synflux-AI/linkygateway-deploy}
 sync=yes
+reconfigure=no
 target=
 backup=.deploy.lock/previous
 restore=no
@@ -87,9 +88,10 @@ fi
 for arg in "$@"; do
     case $arg in
         --no-sync) sync=no ;;
+        --reconfigure) reconfigure=yes ;;
         latest) fail '不支持 latest 标签；直接运行 ./upgrade.sh 即可自动升级到最新稳定版，或指定具体版本（如 ./upgrade.sh v0.1.78）。' ;;
         *)
-            [[ -z $target && $arg =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || fail '用法：./upgrade.sh [--no-sync] [版本标签]'
+            [[ -z $target && $arg =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || fail '用法：./upgrade.sh [--no-sync] [--reconfigure] [版本标签]'
             target=$arg ;;
     esac
 done
@@ -107,13 +109,16 @@ current_healthy() {
 }
 
 if [[ -z $target ]]; then
-    if [[ $sync == yes ]]; then
+    if [[ $reconfigure == yes ]]; then
+        sync=no
+        target=$IMAGE_TAG
+    elif [[ $sync == yes ]]; then
         target=$(curl -fsSL --retry 3 "$base/main/VERSION")
     else
         target=$(<VERSION)
     fi
     [[ $target =~ $stable ]] || fail 'VERSION 应使用 vX.Y.Z 格式'
-    if [[ $target == "$IMAGE_TAG" && -f VERSION && $(<VERSION) == "$target" ]] && current_healthy; then
+    if [[ $reconfigure == no && $target == "$IMAGE_TAG" && -f VERSION && $(<VERSION) == "$target" ]] && current_healthy && ! config_drifted; then
         if [[ -s .offline ]]; then prepare_images; fi
         echo "当前已是最新版本 ${target}，无需升级"
         exit 0
